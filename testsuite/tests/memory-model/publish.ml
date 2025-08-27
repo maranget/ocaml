@@ -11,7 +11,7 @@
  }
 *)
 
-(* Memory model: test the _publish idiom *)
+(* Memory model: test the publish idiom *)
 
 module O = Opt.Make(struct let pgm = "forbidden"end)
 module Config = O.Config
@@ -57,7 +57,7 @@ module Publish = struct
  * If p is the fresh reference allocated by T0, then v must be 1.
  *)
 
-  module IntRef = struct
+  module TestIntRef = struct
 
     module O0 = OutPointer
 
@@ -92,7 +92,10 @@ module Publish = struct
   (* Publication of string reference, with subsequent updates.
    * Notice that if publication is not properly protected,
    * the test may crash by attempting to print junk *)
-  module String = struct
+
+  module StringSet = Set.Make(String)
+
+  module TestString = struct
 
     let null = "*null*"
     module StringRef = struct
@@ -103,8 +106,6 @@ module Publish = struct
 
     let sz = 8
     let updates = List.init sz (Printf.sprintf "%d")
-    module StringSet = Set.Make(String)
-
 
     let valid =
       let set = StringSet.of_list (null::updates) in
@@ -138,13 +139,74 @@ module Publish = struct
           (fun v ->
             q := Printf.sprintf "%d" v)
 
-    (* Dereference twice *)
+    (* Dereference *)
     type out1 = string
     let code1 q = Domain.cpu_relax () ; !q
 
     let out2key _ () v = v
 
   end
+
+  (* Publication of string by weak pointer.
+   * Notice that if publication is not properly protected,
+   * the test may crash by attempting to print junk *)
+  module TestStringWeak = struct
+
+    let null = "*null*"
+    let rien = "*rien*"
+    module StringWeak = struct
+      type t =  string Weak.t
+      let empty _ = Weak.create 1
+      let reinit r = Weak.set r 0 (Some null)
+    end
+
+    let sz = 32
+    let updates = List.init sz (Printf.sprintf "%d")
+
+    let valid =
+      let set = StringSet.of_list (null::rien::updates) in
+      fun s -> StringSet.mem s set
+
+    module Key = struct
+
+      type t = string
+
+      let compare = String.compare
+
+      let ok s = not (valid s)
+
+      let allowed = false
+
+      let name = "Publish+Weak+string"
+
+      let pp chan s = Printf.fprintf chan "r0=%s" s
+
+    end
+
+    module Env = Shared.One(StringWeak)
+
+    (* publish *)
+    type out0 = unit
+    let code0 q =
+      Weak.set q 0 (Some (Printf.sprintf "%d" 0)) ; (* publish *)
+      List.init (sz-1) (fun k -> k+1)
+      |>
+        List.iter
+          (fun v ->
+            Weak.set q 0 (Some (Printf.sprintf "%d" v)))
+
+    (* Dereference *)
+    type out1 = string
+    let code1 q =
+      Domain.cpu_relax () ;
+      match Weak.get q 0 with
+      | Some s -> s
+      | None -> rien
+
+    let out2key _ () v = v
+
+  end
+
 end
 
 (* One _allowed_ publication tests:
@@ -185,10 +247,12 @@ end
 
 module Forbid(C:Opt.Config) = struct
   module Run = Run.Make(C)
-  module T1 = Run(Publish.IntRef)
+  module T1 = Run(Publish.TestIntRef)
   let () = T1.zyva()
-  module T2 = Run(Publish.String)
+  module T2 = Run(Publish.TestString)
   let () = T2.zyva()
+  module T3 = Run(Publish.TestStringWeak)
+  let () = T3.zyva()
 end
 
 module Allow(C:Opt.Config) = struct
